@@ -1,7 +1,7 @@
 import glob
 import os.path as osp
 from setuptools import setup
-from torch.utils.cpp_extension import CppExtension, CUDAExtension, BuildExtension
+from torch.utils.cpp_extension import CUDAExtension, BuildExtension
 
 
 ROOT_DIR = osp.dirname(osp.abspath(__file__))

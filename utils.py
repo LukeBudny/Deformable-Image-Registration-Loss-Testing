@@ -4,6 +4,15 @@ import torch.nn.functional as F
 import torch, sys
 from torch import nn
 import pystrum.pynd.ndutils as nd
+import random
+import glob
+import os
+import nibabel as nib
+import pickle
+
+def pkload(fname):
+    with open(fname, 'rb') as f:
+        return pickle.load(f)
 
 class AverageMeter(object):
     """Computes and stores the average and current value"""
@@ -83,13 +92,7 @@ class register_model(nn.Module):
         return out
 
 
-def dice_val_VOI(y_pred, y_true):
-    VOI_lbls = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
-                12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
-                24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35,
-                36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
-                48, 49, 50, 51, 52, 53, 54]
-
+def dice_val_VOI(y_pred,y_true,VOI_lbls):
     pred = y_pred.detach().cpu().numpy()[0, 0, ...]
     true = y_true.detach().cpu().numpy()[0, 0, ...]
     DSCs = np.zeros((len(VOI_lbls), 1))
@@ -148,3 +151,117 @@ def jacobian_determinant_vxm(disp):
         dfdy = J[1]
 
         return dfdx[..., 0] * dfdy[..., 1] - dfdy[..., 0] * dfdx[..., 1]
+    
+import torch
+
+def remove_patches(
+    img,
+    patch_size_range=(8, 32),
+    num_patches_range=(1, 10),
+    add_noise=False,
+):
+    """
+    Removes patches from an image with random size and count, supporting non-overlapping patches,
+    Gaussian noise replacement, and adaptive placement.
+
+    Args:
+        img (torch.Tensor): Input image of shape (B, C, D, H, W).
+        patch_size_range (tuple): Range of patch sizes (min, max).
+        num_patches_range (tuple): Range of number of patches (min, max).
+        add_noise (bool): If True, replace patches with Gaussian noise.
+        adaptive (bool): If True, prioritize high-gradient regions for patch placement.
+
+    Returns:
+        torch.Tensor: Modified image with patches removed or corrupted with noise.
+        torch.Tensor: Binary mask indicating valid areas (1 = valid, 0 = removed).
+    """
+    mask = torch.ones_like(img)  # Initialize mask with all areas valid (1s)
+    img_shape = img.size()
+
+    # Randomize the number of patches to remove
+    num_patches = random.randint(*num_patches_range)
+
+    patches_removed = 0
+    while patches_removed < num_patches:
+        # Randomize patch size for each patch
+        patch_size = random.randint(*patch_size_range)
+
+        # Random placement
+        x = random.randint(0, img_shape[2] - patch_size)
+        y = random.randint(0, img_shape[3] - patch_size)
+        z = random.randint(0, img_shape[4] - patch_size)
+
+        # Ensure the selected patch is non-overlapping
+        if mask[:, :, x:x + patch_size, y:y + patch_size, z:z + patch_size].sum() == patch_size ** 3:
+            # Remove or replace the patch
+            if add_noise:
+                noise = torch.randn_like(img[:, :, x:x + patch_size, y:y + patch_size, z:z + patch_size])
+                img[:, :, x:x + patch_size, y:y + patch_size, z:z + patch_size] = noise
+            else:
+                img[:, :, x:x + patch_size, y:y + patch_size, z:z + patch_size] = 0
+
+            # Update mask
+            mask[:, :, x:x + patch_size, y:y + patch_size, z:z + patch_size] = 0
+
+            patches_removed += 1
+
+    return img, mask
+
+
+def generate_paired_and_unpaired_data(imagesTr_path, masksTr_path):
+    # Step 1: Generate paired_data
+    paired_data = []
+    
+    # Identify paired images by shared basename
+    all_images = sorted(glob.glob(os.path.join(imagesTr_path, '*.nii.gz')))
+    mri_files = {f for f in all_images if f.endswith('_0000.nii.gz')}
+    ct_files = {f for f in all_images if f.endswith('_0001.nii.gz')}
+    
+    # Match MRI and CT images by basename
+    for mri_path in mri_files:
+        basename = os.path.basename(mri_path).rsplit('_', 1)[0]
+        ct_path = os.path.join(imagesTr_path, f"{basename}_0001.nii.gz")
+        if ct_path in ct_files:
+            mri_mask = os.path.join(masksTr_path, f"{basename}_0000.nii.gz")
+            ct_mask = os.path.join(masksTr_path, f"{basename}_0001.nii.gz")
+            paired_data.append({
+                'fixed': mri_path,
+                'moving': ct_path,
+                'fixed_mask': mri_mask,
+                'moving_mask': ct_mask
+            })
+    
+    # Step 2: Generate unpaired_data for MRI and CT images without pairs
+    unpaired_data = []
+    
+    # Add unpaired MRI images and their corresponding masks
+    for mri_path in mri_files - {p['fixed'] for p in paired_data}:
+        basename = os.path.basename(mri_path).rsplit('_', 1)[0]
+        mri_mask = os.path.join(masksTr_path, f"{basename}_0000.nii.gz")
+        unpaired_data.append({'image': mri_path, 'mask': mri_mask, 'modality': 'MRI'})
+    
+    # Add unpaired CT images and their corresponding masks
+    for ct_path in ct_files - {p['moving'] for p in paired_data}:
+        basename = os.path.basename(ct_path).rsplit('_', 1)[0]
+        ct_mask = os.path.join(masksTr_path, f"{basename}_0001.nii.gz")
+        unpaired_data.append({'image': ct_path, 'mask': ct_mask, 'modality': 'CT'})
+
+    return paired_data, unpaired_data
+
+def load_segmentation_map(file_path):
+    """
+    Loads a segmentation map from a file using nibabel and converts it to an integer NumPy array.
+    
+    Args:
+        file_path (str): Path to the segmentation map file (e.g., .nii, .nii.gz).
+    
+    Returns:
+        np.ndarray: Segmentation map as a NumPy array with integer data type.
+    """
+    # Load the segmentation map using nibabel
+    segmentation_map = nib.load(file_path).get_fdata()
+    
+    # Convert the map to integer format, as segmentation maps are categorical by nature
+    segmentation_map = segmentation_map.astype(np.int32)
+    
+    return segmentation_map

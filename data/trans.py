@@ -1,5 +1,5 @@
 # import math
-import collections
+import collections.abc
 import numpy as np
 
 
@@ -16,7 +16,7 @@ class Base(object):
             shape = im.shape[1:dim+1]
             self.sample(*shape)
 
-        if isinstance(img, collections.Sequence):
+        if isinstance(img, collections.abc.Sequence):
             return [self.tf(x, k) for k, x in enumerate(img)]
 
         return self.tf(img)
@@ -25,11 +25,9 @@ class Base(object):
         return 'Identity()'
 
 class Seg_norm(Base):
-    def __init__(self, ):
+    def __init__(self,global_seg_table ):
         a = None
-        self.seg_table = np.array([0, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 61, 62,
-               63, 64, 65, 66, 67, 68, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 101, 102, 121, 122, 161, 162,
-               163, 164, 165, 166])
+        self.seg_table = global_seg_table
     def tf(self, img, k=0):
         if k == 0:
             return img
